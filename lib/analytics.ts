@@ -27,7 +27,84 @@ import posthog from 'posthog-js';
 import type { BeforeSendFn, PostHogConfig } from 'posthog-js';
 
 /** Custom events this site sends, besides $pageview and $pageleave. */
-export type AnalyticsEventType = 'tracked_link_clicked';
+export type AnalyticsEventType = 'tracked_link_clicked' | 'docs_search';
+
+/** Longest search query sent; anything past it is cut. */
+export const SEARCH_QUERY_MAX_LENGTH = 100;
+
+/** Placeholder for a word that is not sent. */
+const REDACTED = '[redacted]';
+
+/** Longest word sent; longer ones are addresses, hashes or keys. */
+const SEARCH_WORD_MAX_LENGTH = 24;
+
+/** Digits that make a number personal: a phone number, account or ID. */
+const PERSONAL_NUMBER_MIN_DIGITS = 7;
+
+/** Words read; 100 characters of output never needs more. */
+const SEARCH_QUERY_MAX_WORDS = 100;
+
+/**
+ * Words that address something: emails, handles, links, paths, ports, and names
+ * with a full stop inside them (domains, ENS names) in any script.
+ */
+const ADDRESS_LIKE = /[@/\\:]|\S[.。．｡․﹒]\S/u;
+
+/** A word made only of a number and its punctuation, such as `(202)` or `555-0147`. */
+const NUMBER_ONLY = /^[\p{Nd}\p{Pd}().+]*\p{Nd}[\p{Nd}\p{Pd}().+]*$/u;
+
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+
+const countDigits = (word: string): number => word.match(/\p{Nd}/gu)?.length ?? 0;
+
+/**
+ * Prepares search text before it leaves the browser. Readers type freely into
+ * the search box, so each word that could identify someone is replaced with
+ * `[redacted]`: words that address something (email, handle, link, domain or
+ * ENS name), words over 24 characters (wallet addresses, hashes, keys), and
+ * numbers of 7 or more digits, alone or split across words (phone numbers,
+ * accounts, IDs). Short numbers in terms such as `eip-1559` or `chain 42161`,
+ * and ISO dates, are kept. The rest is lowercased and cut to 100 characters at
+ * a word. Returns an empty string when no word is left to send.
+ */
+export const sanitizeSearchQuery = (query: string): string => {
+  const tokens: string[] = [];
+  for (const [token] of query.matchAll(/\S+/gu)) {
+    if (tokens.push(token) === SEARCH_QUERY_MAX_WORDS) break;
+  }
+  const redact = tokens.map(
+    (token) =>
+      ADDRESS_LIKE.test(token) ||
+      token.length > SEARCH_WORD_MAX_LENGTH ||
+      (!ISO_DATE.test(token) && countDigits(token) >= PERSONAL_NUMBER_MIN_DIGITS)
+  );
+
+  // A number written in groups ("415 555 0132") is judged as one number.
+  const inRun = (token: string) => NUMBER_ONLY.test(token) && !ISO_DATE.test(token);
+  for (let start = 0; start < tokens.length; start += 1) {
+    if (!inRun(tokens[start])) continue;
+    let end = start;
+    let digits = 0;
+    while (end < tokens.length && inRun(tokens[end])) {
+      digits += countDigits(tokens[end]);
+      end += 1;
+    }
+    if (digits >= PERSONAL_NUMBER_MIN_DIGITS) redact.fill(true, start, end);
+    start = end;
+  }
+
+  const words: string[] = [];
+  let length = 0;
+  tokens.forEach((token, index) => {
+    const word = redact[index] ? REDACTED : token.toLowerCase();
+    if (length > SEARCH_QUERY_MAX_LENGTH) return;
+    if (redact[index] && words.at(-1) === REDACTED) return;
+    length += (words.length > 0 ? 1 : 0) + word.length;
+    if (length <= SEARCH_QUERY_MAX_LENGTH) words.push(word);
+  });
+  // A query with nothing left but placeholders is not sent at all.
+  return words.some((word) => word !== REDACTED) ? words.join(' ') : '';
+};
 
 /**
  * Device, locale and timezone properties PostHog collects by default. They are
@@ -168,14 +245,15 @@ export const initializePostHog = () => {
 };
 
 /**
- * Track custom events
+ * Track custom events. Pass `sendBeacon` for an event sent while the page unloads.
  */
 export const trackEvent = (
   eventName: AnalyticsEventType,
-  properties?: Record<string, string | number | boolean | null | undefined>
+  properties?: Record<string, string | number | boolean | null | undefined>,
+  transport?: 'sendBeacon'
 ) => {
   if (typeof window !== 'undefined') {
-    posthog.capture(eventName, properties);
+    posthog.capture(eventName, properties, transport ? { transport } : undefined);
   }
 };
 
