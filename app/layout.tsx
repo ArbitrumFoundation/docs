@@ -1,9 +1,9 @@
-import { RootProvider } from 'fumadocs-ui/provider/next';
 import 'katex/dist/katex.css';
 import type { Metadata } from 'next';
 import { Suspense, type ReactNode } from 'react';
 
 import { PostHogPageView } from '@/components/providers/posthog-provider';
+import { DocsRootProvider } from '@/components/providers/root-provider';
 import { siteName, siteUrl } from '@/lib/site';
 
 import './global.css';
@@ -23,7 +23,7 @@ export default function Layout({ children }: { children: ReactNode }) {
   return (
     <html lang="en" suppressHydrationWarning>
       <body className="flex min-h-screen flex-col">
-        <RootProvider theme={{ hotKey: false }}>{children}</RootProvider>
+        <DocsRootProvider>{children}</DocsRootProvider>
         <Suspense fallback={null}>
           <PostHogPageView />
         </Suspense>
